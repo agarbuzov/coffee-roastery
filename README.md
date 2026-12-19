@@ -1,100 +1,89 @@
-# Кварта — лендинг обжарки кофе (тестовое задание)
- 
-Одностраничный лендинг с формой заявки. Заявка сохраняется в SQLite и дублируется менеджеру в Telegram вместе с данными о рекламном источнике.
- 
-- Сайт: https://coffee-tz.work.gd/
-- IP-адрес сервера: 65.21.189.102
- 
-## Стек
- 
-| Часть | Технологии |
-|---|---|
-| Фронтенд | React 18 + Vite, обычный CSS |
-| Бэкенд | FastAPI, Pydantic, aiosqlite, aiogram |
-| БД | SQLite (файл в Docker volume) |
-| Инфраструктура | Docker Compose, nginx, GitHub Actions, VPS на Hetzner |
- 
-## Как это работает
- 
-```
-браузер ──► nginx (контейнер web) ──► статика React
-                    └── /api/* ──► FastAPI (контейнер backend) ──► SQLite (volume)
-                                                └──► Telegram-бот ──► чат менеджера
-```
- 
-nginx отдаёт собранный фронт и проксирует `/api/*` на бэкенд. Бэкенд наружу напрямую не открыт.
- 
-### Форма и требования ТЗ
- 
-- **Поля:** имя, телефон, что интересует (подписка / разовый заказ / вопрос), комментарий.
-- **Телефон.** Принимаются белорусские мобильные номера (`+375` / `375` / `80`, коды 25, 29, 33, 44) в любом написании, на бэкенде приводятся к виду `+375XXXXXXXXX`. Неверный номер не принимается, под полем показывается подсказка с примером формата. Проверка есть и на фронте, и на бэкенде. Городские номера не принимаются, это моё допущение.
-- **Источник заявки.** При загрузке страницы из адреса читаются `utm_source`, `utm_medium`, `utm_campaign`, `utm_content`, `utm_term`, `gclid`, `fbclid`, `yclid`, плюс адрес страницы (`landing_url`) и `referrer`. Данные хранятся в `sessionStorage`, уходят вместе с заявкой, лежат в отдельных колонках таблицы `leads` и показываются менеджеру в Telegram. Для рекламы нужны ссылки с метками, например:
-  `https://coffee-tz.work.gd/?utm_source=instagram&utm_medium=cpc&utm_campaign=autumn&utm_content=banner_2`
-- **Ошибка отправки.** Если запрос не прошёл (нет сети, таймаут 15 с, ошибка сервера), над формой появляется сообщение с причиной, кнопка «Отправить ещё раз» и телефон для связи. Введённые данные остаются в форме.
-- **Дубли.** Повторная заявка с тем же номером в течение 10 минут не создаёт новую запись. Бэкенд возвращает `200` и id уже существующей заявки, клиент видит обычное «Заявка отправлена». Проверка и вставка идут под `asyncio.Lock`, поэтому двойной клик и параллельные запросы дубль не создают. На фронте кнопка блокируется на время запроса.
-- **Telegram.** После сохранения заявки в БД в чат уходит сообщение (имя, телефон, интерес, комментарий, источник). Отправка идёт в фоне, до трёх попыток с задержкой. Если Telegram недоступен, заявка уже сохранена и клиент ничего не замечает. Для дублей сообщение не отправляется.
-### API
- 
-| Метод | Путь | Ответы |
-|---|---|---|
-| POST | `/api/leads` | `201` создана, `200` дубль, `422` ошибки валидации `{message, fields:[{field, message}]}`, `503` ошибка записи в БД |
-| GET | `/api/health` | `200 {"status":"ok"}` |
- 
-## Структура проекта
- 
-```
-backend/    FastAPI: app/main.py, schemas.py, models.py, db.py, telegram.py, tests/
-frontend/   React + Vite, Dockerfile (сборка → nginx), nginx.conf
-docker-compose.yml
-.github/workflows/deploy.yml
-```
- 
-## Запуск
- 
-Локально через Docker:
- 
-```bash
-docker compose up --build        # сайт на http://localhost
+# Kvarta Coffee Roastery
+
+A full-stack recruitment assignment for a coffee roastery landing page. Customers submit enquiries and the application stores them in SQLite and notifies a manager via Telegram, including marketing attribution data.
+
+## Technology
+
+- Backend: Python 3.12, FastAPI, Pydantic, SQLAlchemy (async), aiosqlite, aiogram.
+- Frontend: React 18, Vite, CSS.
+- Infrastructure: Docker Compose, nginx, GitHub Actions, GitHub Container Registry.
+
+## Architecture
+
+```text
+Browser -> nginx -> React application
+                 -> FastAPI -> SQLite (persistent volume)
+                            -> Telegram Bot API
 ```
 
-Без Docker: `cd backend && uvicorn app.main:app --reload` и `cd frontend && npm install && npm run dev` (запросы `/api` проксируются на бэкенд).
- 
-Тесты: `cd backend && python -m pytest`. Они покрывают валидацию формы, дедупликацию и отправку в Telegram.
- 
-## Деплой
- 
-GitHub Actions при пуше в `main`:
- 
-1. запускает тесты бэкенда;
-2. собирает образы бэкенда и фронтенда и публикует их в GHCR;
-3. по SSH копирует `docker-compose.yml` на сервер, делает `docker compose pull && up -d` и проверяет `/api/health`. Если сервис не ответил, джоб падает и выводит логи.
-База хранится в volume `leads-data` и переживает обновления.
- 
-## Почему SQLite, а не файл
- 
-Выбор между БД и файлом для меня очевиден: база создана для корректного и удобного чтения и записи данных (схема, транзакции, запросы, индексы). Дедупликацию по номеру за 10 минут в БД решает одним запросом, а с файлом пришлось бы самому решать блокировки и поиск. SQLite при этом тоже хранится в одном файле, не требует отдельного сервера и подходит под нагрузку лендинга.
- 
-## Как использовался ИИ
- 
-- **Инструмент:** чат Claude на бесплатном тарифе. Платной подписки у меня нет. Раньше в работе я использовал Cursor и Zed AI с подключением OpenAI API.
-- **Фронтенд** сделан полностью с помощью ИИ.
-- **Бэкенд** по большей части тоже сделан ИИ, с моими правками: у ИИ не было контекста проекта, и многое пришлось подгонять руками.
-- **Ход работы:** Pydantic-модель по ТЗ → тесты → фронтенд (несколько итераций по стеку, в итоге React + Vite) → Docker и nginx → SQLite → защита от дублей → Уведомления в Telegram → GitHub Actions → сверка с ТЗ и правки (контент, бренд, OG-превью, вёрстка).
-- Лог переписки: https://claude.ai/share/54b03927-341f-43e3-b30e-46316887f5d7.
-## Замеры
- 
-Lighthouse (мобильная версия): https://pagespeed.web.dev/analysis/https-coffee-tz-work-gd/05kruih2dq?form_factor=mobile.
- 
-## Что можно улучшить
- 
-Проект сырой и делался второпях, главная цель была, чтобы всё работало. Код нужно тщательнее пересмотреть. Например, код отправки уведомлений в Telegram мне не нравится, но он работает и проходит тесты, поэтому я не стал тратить на него время. Таких мест много.
- 
-Из конкретного:
- 
-- **Маска телефона.** Для телефона стоило сделать маску ввода: жёсткий формат и удобство для пользователя.
-- **Миграции.** Таблица создаётся через `create_all`, миграций нет.
-- **Блокировка дублей.** `asyncio.Lock` работает только при одном процессе uvicorn.
-- **Telegram.** Если контейнер перезапустится в момент отправки, сообщение потеряется (заявка при этом уже в БД).
-- **Защита от спама.** Ограничения частоты запросов на API нет.
-- **Источник заявки.** Метки живут в рамках сессии вкладки: если человек закрыл её и вернулся позже напрямую, источник будет пустым.
-- **Исправления замечаний.** PageSpeed Insights выявил проблемы с производительностью.
+The backend validates and normalizes Belarusian mobile phone numbers, records campaign parameters and referrers, and checks for duplicate submissions within ten minutes. Duplicate detection is protected by an asyncio lock within a single process.
+
+A new lead is committed before the Telegram notification is scheduled. Temporary Telegram errors are retried up to three times. If delivery fails, the lead remains in the database. The frontend keeps the form values after an unsuccessful request so users can try again.
+
+## Run locally
+
+Requires Docker and Docker Compose.
+
+```bash
+docker compose up --build
+```
+
+Open http://localhost:8080. The API health check is at http://localhost:8080/api/health.
+
+Telegram notifications are optional for local development. Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in your local environment or an untracked .env file to enable them.
+
+For backend development without Docker:
+
+```bash
+cd backend
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python -m uvicorn src.main:app --reload
+```
+
+In a separate terminal, from the repository root:
+
+```bash
+cd frontend
+npm ci
+npm run dev
+```
+
+The Vite development server proxies API requests to port 8000.
+
+## API
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| POST | /api/leads | Validate and store a lead; return 201 for a new lead or 200 for a duplicate |
+| GET | /api/health | Health check |
+
+Validation errors return 422. Database write failures return 503.
+
+## Tests
+
+```bash
+cd backend
+python -m pytest -q
+```
+
+The existing tests cover Pydantic input validation, phone normalization, attribution fields and Telegram retry behavior. GitHub Actions runs tests before building container images and deploying to a configured server.
+
+## Project structure
+
+```text
+backend/src/       FastAPI application, models, schemas and integrations
+backend/tests/     Automated tests
+frontend/          React application and nginx configuration
+docker-compose.yml Container configuration
+.github/workflows/ CI/CD
+```
+
+## Trade-offs and future improvements
+
+This is a time-boxed assignment, not a production-ready CRM. SQLite is sufficient for the intended landing-page workload. Current deduplication is process-local; a multi-worker deployment would need database-level coordination. Telegram delivery uses in-process background tasks rather than a durable queue. Other improvements include database migrations, API integration tests, rate limiting, stricter CORS configuration and accessibility/performance improvements.
+
+## AI-assisted development
+
+Claude was used extensively to generate the frontend and much of the backend, with manual adjustments, integration work and review against the task requirements. The project includes automated tests and documents its limitations rather than claiming production guarantees.
